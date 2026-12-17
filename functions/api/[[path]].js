@@ -22,8 +22,8 @@ export async function onRequest({request,env}){
   if(method!=='GET' && request.headers.get('origin') && request.headers.get('origin')!==url.origin)err(403,'Origem não permitida.');
   const base=env.SUPABASE_URL.replace(/\/$/,'');
   const service=env.SUPABASE_SERVICE_ROLE_KEY, anon=env.SUPABASE_ANON_KEY;
-  async function upstream(path,{key=service,authorization='Bearer '+key,headers={},...opt}={}){
-   const r=await fetch(base+path,{...opt,headers:{apikey:key,Authorization:authorization,...headers}});
+ async function upstream(path,{key=service,authorization=key.startsWith('sb_')?'':'Bearer '+key,headers={},...opt}={}){
+   const r=await fetch(base+path,{...opt,headers:{apikey:key,'User-Agent':'ViralizeBriefing/1.1',...(authorization?{Authorization:authorization}:{}),...headers}});
    if(!r.ok){
     const info=await r.json().catch(()=>({}));
     if(info.code==='23505')err(409,'Este registro já existe.');
