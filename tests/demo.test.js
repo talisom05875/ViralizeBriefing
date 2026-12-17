@@ -25,4 +25,16 @@ test('Demonstração: cadastro, liberação, formulário, arquivo, comentário, 
  await api('client/briefs/'+b.id,{method:'PATCH',body:{answers:{},delegated:true},clientToken});
  await api('admin/clients/'+client.id+'/rotate',{method:'POST'});
  await assert.rejects(()=>api('client/overview',{clientToken}),/revogado/);
+ const renamed=await api('admin/clients/'+client.id,{method:'PATCH',body:{name:'Cliente atualizado',logo:''}});
+ assert.equal(renamed.name,'Cliente atualizado');
+ const edited=await api('admin/briefs/'+b.id,{method:'PATCH',body:{month:'2027-02',answers:{campaign:'Admin editou',links:[]},delegated:true}});
+ assert.equal(edited.month,'2027-02');assert.equal(edited.answers.campaign,'Admin editou');assert.equal(edited.comments.length,1);assert.equal(edited.status,'received');
+ await api('admin/briefs/'+b.id,{method:'DELETE'});
+ await assert.rejects(()=>api('admin/briefs/'+b.id),/não encontrado/);
+ assert.ok((await api('admin/overview')).clients.some(c=>c.id===client.id));
+ const other=await api('admin/briefs',{method:'POST',body:{client_id:client.id,month:'2027-03'}});
+ await api('admin/clients/'+client.id,{method:'DELETE'});
+ assert.ok(!(await api('admin/overview')).clients.some(c=>c.id===client.id));
+ await assert.rejects(()=>api('admin/briefs/'+other.id),/não encontrado/);
+
 });

@@ -47,3 +47,58 @@ test('API validates tenant boundaries, edit lock, admin authentication and shari
   assert.ok(calls.filter(x=>x.path.startsWith('/rest/')).every(x=>x.headers.apikey==='secret'));
  }finally{globalThis.fetch=orig}
 });
+
+test('Admin v1.1: updates content and month, deletes with scoped RPC and private storage cleanup',async()=>{
+ const modern={...env,SUPABASE_ANON_KEY:'sb_publishable_mock',SUPABASE_SERVICE_ROLE_KEY:'sb_secret_mock'};
+ let c={id:C,name:'Empresa A',logo:'',token:T};
+ let b={id:B,client_id:C,month:'2027-01',status:'production',answers:{campaign:'Original'},delegated:false,submitted_at:'2027-01-01T00:00:00Z'};
+ let removed=[];const old=globalThis.fetch;
+ globalThis.fetch=async(input,opts={})=>{
+  const u=new URL(input),path=u.pathname,query=u.searchParams,method=opts.method||'GET',data=()=>JSON.parse(opts.body||'{}');
+  if(path==='/auth/v1/user'){
+   assert.equal(opts.headers.apikey,'sb_publishable_mock');
+   return opts.headers.Authorization==='Bearer authorized'?j({email:'admin@example.com'}):j({email:'other@example.com'});
+  }
+  if(path.startsWith('/rest/')||path.startsWith('/storage/')){
+   assert.equal(opts.headers.apikey,'sb_secret_mock');
+   assert.equal(opts.headers.Authorization,undefined);
+  }
+  if(path==='/rest/v1/vb_clients'){
+   if(!c)return j([]);
+   if(query.has('token')&&query.get('token')!=='eq.'+T)return j([]);
+   if(method==='PATCH'){Object.assign(c,data());return j([c]);}
+   return j([c]);
+  }
+  if(path==='/rest/v1/vb_briefs'){
+   if(!b)return j([]);
+   if(method==='PATCH'){Object.assign(b,data());return j([b]);}
+   return j([b]);
+  }
+  if(path==='/rest/v1/rpc/vb_admin_delete_brief'){
+   assert.equal(data().p_brief,B);b=null;return j({deleted:true,paths:['client/brief/photo']});
+  }
+  if(path==='/rest/v1/rpc/vb_admin_delete_client'){
+   assert.equal(data().p_client,C);c=null;b=null;return j({deleted:true,paths:['client/brief/movie']});
+  }
+  if(path==='/storage/v1/object/viralize-briefing-private'){
+   assert.equal(method,'DELETE');removed.push(...data().prefixes);return j([]);
+  }
+  throw new Error('Unexpected '+path);
+ };
+ const auth={Authorization:'Bearer authorized'};
+ try{
+  assert.equal((await call('admin/clients/'+C,{method:'PATCH',headers:auth,body:{name:'Editada',logo:''},config:modern}))[0],200);
+  assert.equal(c.name,'Editada');assert.equal(c.token,T);
+  const data={month:'2027-02',answers:{campaign:'Editada',links:['https://example.com']},delegated:true};
+  assert.equal((await call('admin/briefs/'+B,{method:'PATCH',headers:auth,body:data,config:modern}))[0],200);
+  assert.equal(b.month,'2027-02');assert.equal(b.answers.campaign,'Editada');assert.equal(b.status,'production');assert.equal(b.submitted_at,'2027-01-01T00:00:00Z');
+  assert.equal((await call('admin/briefs/'+B,{method:'DELETE',headers:{'x-client-token':T},config:modern}))[0],401);
+  assert.equal((await call('client/briefs/'+B,{method:'DELETE',headers:{'x-client-token':T},config:modern}))[0],409);
+  assert.ok(b);
+  assert.equal((await call('admin/briefs/'+B,{method:'DELETE',headers:auth,config:modern}))[0],200);
+  assert.equal(b,null);assert.ok(c);assert.deepEqual(removed,['client/brief/photo']);
+  assert.equal((await call('admin/clients/'+C,{method:'DELETE',headers:auth,config:modern}))[0],200);
+  assert.equal(c,null);assert.deepEqual(removed,['client/brief/photo','client/brief/movie']);
+  assert.equal((await call('client/overview',{headers:{'x-client-token':T},config:modern}))[0],404);
+ }finally{globalThis.fetch=old;}
+});

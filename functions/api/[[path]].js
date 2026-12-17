@@ -14,6 +14,13 @@ const eq=x=>'eq.'+x;
 const filePublic=f=>({id:f.id,brief_id:f.brief_id,name:f.name,mime:f.mime,size:f.size,created_at:f.created_at});
 const clientPublic=c=>({id:c.id,name:c.name,logo:c.logo});
 const one=rows=>rows?.[0]||null;
+function validAnswers(body){
+ const answers={};for(const f of FIELDS)answers[f]=clean(body.answers?.[f]);
+ const links=Array.isArray(body.answers?.links)?body.answers.links.slice(0,30):[];
+ answers.links=links.map(x=>clean(x,2048)).filter(Boolean);
+ for(const link of answers.links){let u;try{u=new URL(link)}catch{err(400,'Informe links completos, começando com https:// ou http://.')}if(!['http:','https:'].includes(u.protocol))err(400,'Link inválido.');}
+ return answers;
+}
 export async function onRequest({request,env}){
  try{
   const url=new URL(request.url), p=url.pathname.replace(/^\/api\/?/,'').split('/').filter(Boolean), method=request.method;
@@ -22,7 +29,7 @@ export async function onRequest({request,env}){
   if(method!=='GET' && request.headers.get('origin') && request.headers.get('origin')!==url.origin)err(403,'Origem não permitida.');
   const base=env.SUPABASE_URL.replace(/\/$/,'');
   const service=env.SUPABASE_SERVICE_ROLE_KEY, anon=env.SUPABASE_ANON_KEY;
- async function upstream(path,{key=service,authorization=key.startsWith('sb_')?'':'Bearer '+key,headers={},...opt}={}){
+  async function upstream(path,{key=service,authorization=key.startsWith('sb_')?'':'Bearer '+key,headers={},...opt}={}){
    const r=await fetch(base+path,{...opt,headers:{apikey:key,'User-Agent':'ViralizeBriefing/1.1',...(authorization?{Authorization:authorization}:{}),...headers}});
    if(!r.ok){
     const info=await r.json().catch(()=>({}));
@@ -62,7 +69,22 @@ export async function onRequest({request,env}){
    return {...b,comments,files:files.map(filePublic)};
   };
   const storagePath=path=>'/storage/v1/object/'+BUCKET+'/'+path.split('/').map(encodeURIComponent).join('/');
-  const deleteObject=async(path)=>{try{await upstream('/storage/v1/object/'+BUCKET,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:[path]})})}catch(e){console.error('Storage cleanup failed',e.status||500)}};
+  const deleteObjects=async(paths)=>{
+   let ok=true;
+   for(let offset=0;offset<paths.length;offset+=100){
+    try{await upstream('/storage/v1/object/'+BUCKET,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:paths.slice(offset,offset+100)})})}
+    catch(e){ok=false;console.error('Storage cleanup failed',e.status||500);}
+   }
+   return ok;
+  };
+  const deleteObject=path=>deleteObjects([path]);
+  const deleteRecord=async(rpc,params)=>{
+   const result=await db('rpc/'+rpc,{},'POST',params);
+   if(!result?.deleted)err(404,'Registro não encontrado ou já excluído.');
+   const paths=Array.isArray(result.paths)?result.paths:[];
+   const cleanup_ok=await deleteObjects(paths);
+   return json({ok:true,cleanup_ok});
+  };
   const download=async(b,fileId)=>{
    const f=one(await db('vb_files',{id:eq(id(fileId)),brief_id:eq(b.id),select:'*'}));
    if(!f)err(404,'Arquivo não encontrado.');
@@ -102,6 +124,7 @@ export async function onRequest({request,env}){
    }
    if(p[1]==='clients'&&p[2]){
     const c=await findClient(p[2]);if(!c)err(404,'Cliente não encontrado.');
+    if(method==='DELETE'&&p.length===3)return await deleteRecord('vb_admin_delete_client',{p_client:c.id});
     if(method==='POST'&&p[3]==='rotate')return json(one(await db('vb_clients',{id:eq(c.id),select:'*'},'PATCH',{token:token()})));
     if(method==='PATCH'&&p.length===3){
      const b=await payload(),name=clean(b.name,120),logo=clean(b.logo,280000);if(!name)err(400,'Informe o nome da empresa.');
@@ -117,6 +140,15 @@ export async function onRequest({request,env}){
    if(p[1]==='briefs'&&p[2]){
     const b=await findBrief(p[2]);
     if(p.length===3&&method==='GET')return json(await detail(b));
+    if(p.length===3&&method==='DELETE')return await deleteRecord('vb_admin_delete_brief',{p_brief:b.id});
+    if(p.length===3&&method==='PATCH'){
+     const body=await payload(),month=clean(body.month,7);
+     if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))err(400,'Selecione um mês válido.');
+     const answers=validAnswers(body),delegated=body.delegated===true;
+     const result=await db('vb_briefs',{id:eq(b.id),select:'*'},'PATCH',{month,answers,delegated,updated_at:new Date().toISOString()});
+     if(!result.length)err(404,'Briefing não encontrado.');
+     return json(one(result));
+    }
     if(p[3]==='status'&&method==='PATCH'){
      const body=await payload();if(!STATES.includes(body.status))err(400,'Status inválido.');
      if(!b.submitted_at&&body.status!=='waiting')err(409,'O cliente ainda não enviou o briefing.');
@@ -127,7 +159,7 @@ export async function onRequest({request,env}){
      const body=await payload(),message=clean(body.body);if(!message)err(400,'Digite um comentário.');
      return json(one(await db('vb_comments',{select:'*'},'POST',{brief_id:b.id,body:message})),201);
     }
-    if(p[3]==='files'&&p[4]&&method==='GET')return download(b,p[4]);
+    if(p[3]==='files'&&p[4]&&method==='GET')return await download(b,p[4]);
    }
   }
   if(p[0]==='client'){
@@ -140,13 +172,10 @@ export async function onRequest({request,env}){
    if(p[1]==='briefs'&&p[2]){
     const b=await findBrief(p[2],c.id);
     if(p.length===3&&method==='GET')return json(await detail(b));
-    if(p[3]==='files'&&p[4]&&method==='GET')return download(b,p[4]);
+    if(p[3]==='files'&&p[4]&&method==='GET')return await download(b,p[4]);
     if(!EDIT.includes(b.status))err(409,'O briefing está em produção ou finalizado. Solicite a reabertura à equipe.');
     if(p.length===3&&method==='PATCH'){
-     const body=await payload(),answers={};for(const f of FIELDS)answers[f]=clean(body.answers?.[f]);
-     const links=Array.isArray(body.answers?.links)?body.answers.links.slice(0,30):[];
-     answers.links=links.map(x=>clean(x,2048)).filter(Boolean);
-     for(const link of answers.links){let u;try{u=new URL(link)}catch{err(400,'Informe links completos, começando com https:// ou http://.')}if(!['http:','https:'].includes(u.protocol))err(400,'Link inválido.');}
+     const body=await payload(),answers=validAnswers(body);
      const delegated=body.delegated===true;
      const result=await db('vb_briefs',{id:eq(b.id),client_id:eq(c.id),status:'in.(waiting,received,review)',select:'*'},'PATCH',{answers,delegated,status:'received',submitted_at:b.submitted_at||new Date().toISOString(),updated_at:new Date().toISOString()});
      if(!result.length)err(409,'O briefing foi bloqueado. Atualize a página.');

@@ -33,6 +33,7 @@
    c=data.clients.find(x=>x.id===parts[2]);if(!c)fail('Cliente não encontrado.',404);
    if(parts[3]==='rotate'){c.token=uid();save();return clone(c)}
    if(method==='PATCH'){c.name=body.name;c.logo=body.logo||'';save();return clone(c)}
+   if(method==='DELETE'&&parts.length===3){for(const b of data.briefs.filter(x=>x.client_id===c.id))for(const f of b.files)blobs.delete(f.id);data.briefs=data.briefs.filter(x=>x.client_id!==c.id);data.clients=data.clients.filter(x=>x.id!==c.id);save();return {ok:true,cleanup_ok:true}}
   }
   if(parts[1]==='briefs'){
    if(parts[0]==='admin'&&method==='POST'&&!parts[2]){
@@ -43,6 +44,12 @@
    if(method==='GET'&&parts.length===3)return clone(b);
    if(parts[3]==='files'&&parts[4]&&method==='GET'){const file=blobs.get(parts[4]);if(!file)fail('Arquivo de demonstração indisponível após recarregar. Adicione outro arquivo para testar.',404);return file}
    if(parts[0]==='admin'){
+    if(method==='DELETE'&&parts.length===3){for(const f of b.files)blobs.delete(f.id);data.briefs=data.briefs.filter(x=>x.id!==b.id);save();return {ok:true,cleanup_ok:true}}
+    if(method==='PATCH'&&parts.length===3){
+     if(data.briefs.some(x=>x.id!==b.id&&x.client_id===b.client_id&&x.month===body.month))fail('Já existe um briefing para este mês.',409);
+     for(const link of body.answers?.links||[]){try{if(!['http:','https:'].includes(new URL(link).protocol))throw 0}catch{fail('Informe links completos (https://).')}}
+     Object.assign(b,{month:body.month,answers:body.answers,delegated:body.delegated,updated_at:now()});save();return clone(b);
+    }
     if(parts[3]==='status'){if(!b.submitted_at&&body.status!=='waiting')fail('O cliente ainda não enviou.');b.status=body.status;b.updated_at=now();save();return clone(b)}
     if(parts[3]==='comments'){const comment={id:uid(),body:body.body,created_at:now()};b.comments.push(comment);save();return clone(comment)}
    }else{
