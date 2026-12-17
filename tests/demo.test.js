@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
+test('Demonstração: cadastro, liberação, formulário, arquivo, comentário, produção e reabertura', async()=>{
+ const storage=new Map(),window={};
+ const ctx=vm.createContext({window,location:{search:'?demo=1',protocol:'https:'},URLSearchParams,URL,Intl,Date,Math,crypto:webcrypto,JSON,Map,localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)}});
+ vm.runInContext(fs.readFileSync(new URL('../public/demo.js',import.meta.url),'utf8'),ctx);
+ const api=window.demoApi;
+ const overview=await api('admin/overview');assert.ok(overview.clients.length>=5);
+ const client=await api('admin/clients',{method:'POST',body:{name:'Empresa de Teste',logo:''}});
+ const b=await api('admin/briefs',{method:'POST',body:{client_id:client.id,month:'2027-01'}});
+ const clientToken=client.token;
+ assert.equal((await api('client/overview',{clientToken})).briefs[0].id,b.id);
+ const form=new FormData();form.append('file',new Blob(['test'],{type:'image/png'}),'foto.png');
+ const f=await api('client/briefs/'+b.id+'/files',{method:'POST',body:form,clientToken});assert.equal(f.name,'foto.png');
+ assert.equal((await api('admin/briefs/'+b.id+'/files/'+f.id,{raw:true})).size,4);
+ await api('client/briefs/'+b.id,{method:'PATCH',body:{answers:{campaign:'Campanha',links:['https://example.com/']},delegated:false},clientToken});
+ await api('admin/briefs/'+b.id+'/comments',{method:'POST',body:{body:'Recebido!'}});
+ assert.equal((await api('client/briefs/'+b.id,{clientToken})).comments[0].body,'Recebido!');
+ await api('admin/briefs/'+b.id+'/status',{method:'PATCH',body:{status:'production'}});
+ await assert.rejects(()=>api('client/briefs/'+b.id,{method:'PATCH',body:{answers:{},delegated:true},clientToken}),/bloqueado/);
+ await api('admin/briefs/'+b.id+'/status',{method:'PATCH',body:{status:'review'}});
+ await api('client/briefs/'+b.id,{method:'PATCH',body:{answers:{},delegated:true},clientToken});
+ await api('admin/clients/'+client.id+'/rotate',{method:'POST'});
+ await assert.rejects(()=>api('client/overview',{clientToken}),/revogado/);
+});
